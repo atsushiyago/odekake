@@ -223,4 +223,22 @@ describe('unknown-station action order and safe rejoin', () => {
     expect(model.guide.steps).toEqual(original.steps)
     expect(model.carPositionHint).toBe('できれば5号車付近に乗る')
   })
+
+  it('retains pre-gate GTFS details automatically when the platform-to-gate journey requires a multi-segment vertical transfer', () => {
+    const transferPaths: Link[][] = ['a', 'b'].map(s => [
+      [`walk-platform-${s}`, `origin-${s}`, 'low', 1],
+      ['es-to-concourse', 'low', 'concourse-a', 4],
+      ['concourse-walk', 'concourse-a', 'concourse-b', 1],
+      ['ev-to-gate', 'concourse-b', 'gate-in', 5],
+      ['shared-gate', 'gate-in', 'gate-out', 6],
+      ['tail', 'gate-out', 'exit', 1],
+    ])
+    const { graph, routes } = fixture(transferPaths)
+    const { original, model } = paper(graph, routes[0])
+    expect(model.safeRejoin.ok).toBe(true)
+    expect(model.hiddenHomeDetails).toBe(false)
+    expect(model.guide.steps.filter(step => step.facility === 'escalator' || step.facility === 'elevator')).toHaveLength(2)
+    expect(model.guide.steps.findIndex(step => step.facility === 'gate')).toBeGreaterThan(1)
+    expect(original.steps.length).toBeGreaterThanOrEqual(model.guide.steps.length)
+  })
 })

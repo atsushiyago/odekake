@@ -3,10 +3,14 @@ import { loadedOedo2026IndoorDatasets } from '../data/catalogs/oedo2026IndoorDat
 import { outingCoursePresets } from '../data/coursePresets'
 import { buildRegisteredStationMapCompressionContext } from '../data/stationMaps/registry'
 import { stationOfficialGuidanceByStationId } from '../data/stationOfficialGuidance'
-import { findBestElderlyRoute } from './elderlyRouteScoring'
+import { findBestElderlyRoute, MOBILITY_PROFILES } from './elderlyRouteScoring'
 import { buildHomeToGateGuideModel } from './homeToGateGuide'
 import { buildGtfsStationGuideFromRoute, buildIndoorGraph } from './indoorRouting'
-import { getStationExitGroups, isExitGroupMatchingPreferred } from './stationExitOptions'
+import {
+  getStationExitGroups,
+  isExitGroupMatchingPreferred,
+  summarizeExitAccessibility,
+} from './stationExitOptions'
 
 describe('stationExitOptions', () => {
   it('extracts non-empty exit groups for every available station dataset', () => {
@@ -99,5 +103,44 @@ describe('stationExitOptions', () => {
     ])
     expect(model.carPositionLabel).toBe('8号車付近')
     expect(model.carPositionHint).toBe('できれば8号車付近に乗る')
+  })
+
+  it('detects Nakanohashi exit as pure-elevator (0 stairs, 0 escalators) at Akabanebashi when Akabanebashi exit lacks street EV', () => {
+    const course = outingCoursePresets.find((c) => c.arrivalStationId === '422')!
+    const dataset = loadedOedo2026IndoorDatasets.find((ds) => ds.station.id === '422')!
+    const graph = buildIndoorGraph(dataset.gtfs)
+    const compressionContext = buildRegisteredStationMapCompressionContext(dataset.station.id, graph)
+    const exitGroups = getStationExitGroups(graph, course.preferredExitId)
+    const defaultGroup = exitGroups.find((g) =>
+      isExitGroupMatchingPreferred(g, course.preferredExitId),
+    )!
+    const platformId = course.arrivalPlatformAssignments[0].platformId
+    const summaries = summarizeExitAccessibility(
+      graph,
+      platformId,
+      exitGroups,
+      compressionContext,
+      defaultGroup,
+    )
+
+    const akabanebashiSummary = summaries.find((s) => s.group.label === '赤羽橋口')!
+    const nakanohashiSummary = summaries.find((s) => s.group.label === '中之橋口')!
+
+    expect(akabanebashiSummary.elevatorOnly).toBe(false)
+    expect(nakanohashiSummary.elevatorOnly).toBe(true)
+    expect(nakanohashiSummary.stepFree).toBe(true)
+    expect(nakanohashiSummary.distanceFromReferenceMeters).toBeGreaterThan(50)
+    expect(nakanohashiSummary.distanceFromReferenceMeters).toBeLessThan(250)
+
+    const evRoute = findBestElderlyRoute(
+      graph,
+      platformId,
+      nakanohashiSummary.group.nodeIds,
+      compressionContext,
+      MOBILITY_PROFILES['elevator-preferred'],
+    )!
+    expect(evRoute.stairs).toBe(0)
+    expect(evRoute.escalators).toBe(0)
+    expect(evRoute.elevators).toBeGreaterThanOrEqual(2)
   })
 })

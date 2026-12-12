@@ -88,7 +88,7 @@ describe('course station guides', () => {
     if (result.ok) {
       const elevators = result.guide.steps.filter(step => step.facility === 'elevator')
       expect(elevators).toHaveLength(1)
-      expect(elevators[0].instruction).toBe('エレベーターで移動する')
+      expect(elevators[0].instruction).toBe('エレベーターで上がる')
       expect(elevators[0].evidence?.edgeIds).toEqual(['426L0165', '426L0220', '426L0290'])
       expect(elevators[0].evidence?.mapLocations?.map(location => location.facilityId)).toEqual([
         overlay.byPathwayId['426L0165']?.facilityId,
@@ -136,7 +136,7 @@ describe('course station guides', () => {
     const dataset = loadedOedo2026IndoorDatasets.find(item => item.station.id === '427')!
     const graph = buildIndoorGraph(dataset.gtfs)
     const score = findBestElderlyRoute(graph, '427P2', ['427N0084'], buildYoyogiStationMapCompressionContext(graph))
-    expect(score).toMatchObject({ stairs: 3, escalators: 1, elevators: 1 })
+    expect(score).toMatchObject({ stairs: 2, escalators: 3, elevators: 0 })
     expect(score?.route.edges.map(edge => edge.id)).toContain('427L0012')
   })
 

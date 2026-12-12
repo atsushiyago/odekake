@@ -45,7 +45,9 @@ import {
 import {
   findBestElderlyRoute,
   formatElderlyRouteScore,
+  MOBILITY_PROFILES,
   type ElderlyRouteScore,
+  type MobilityProfileId,
 } from '../domain/elderlyRouteScoring';
 import { stationOfficialGuidanceByStationId } from '../data/stationOfficialGuidance';
 import { buildHomeToGateGuideModel, type HomeToGateGuideModel } from '../domain/homeToGateGuide';
@@ -85,7 +87,11 @@ import { AlternateExitPaper } from './AlternateExitPaper';
 import {
   getStationExitGroups,
   isExitGroupMatchingPreferred,
+  summarizeExitAccessibility,
 } from '../domain/stationExitOptions';
+
+/** Developer inquiry endpoint required by ODPT contest / API guidelines (swap to Google Form URL anytime). */
+export const DEVELOPER_CONTACT_URL = 'https://github.com/atsushiyago/odekake/issues';
 
 function WalkingMap() {
   return (
@@ -350,7 +356,7 @@ function FrontPage({
   return (
     <article className="paper front-page">
       <header>
-        <span>おでかけ紙　表</span>
+        <span>えきでるガイド　表</span>
         <span>{guide.trip.serviceDate}</span>
       </header>
       <DataStatusWarning guide={guide} />
@@ -444,18 +450,22 @@ let currentPaginationRoute: WalkingRoute | undefined;
 function PaginatedPaper({
   blocks,
   backExtra,
+  keepSingleFrontPage,
   renderPage,
 }: {
   blocks: PaginationBlock[];
   backExtra?: WalkingRoute;
+  keepSingleFrontPage?: boolean;
   renderPage: (
     blocks: PaginationBlock[],
     extra?: WalkingRoute,
     back?: boolean,
+    density?: 'normal' | 'compact' | 'ultra-compact',
   ) => ReactNode;
 }) {
   const measureRef = useRef<HTMLDivElement>(null);
   const [frontCount, setFrontCount] = useState(blocks.length);
+  const [density, setDensity] = useState<'normal' | 'compact' | 'ultra-compact'>('normal');
   useLayoutEffect(() => {
     const host = measureRef.current;
     if (!host) return;
@@ -465,25 +475,46 @@ function PaginatedPaper({
         ...host.querySelectorAll<HTMLElement>('[data-pagination-block]'),
       ];
       if (!paper || !measured.length || paper.clientHeight === 0) return;
-      const available =
-        paper.clientHeight -
-        (parseFloat(getComputedStyle(paper).paddingTop) +
-          parseFloat(getComputedStyle(paper).paddingBottom) +
-          12);
-      let used = 0;
-      let count = 0;
-      for (const block of measured) {
-        const height = block.getBoundingClientRect().height;
-        if (count > 0 && used + height > available) break;
-        used += height;
-        count += 1;
+
+      const countFitting = (d: 'normal' | 'compact' | 'ultra-compact') => {
+        paper.classList.remove('density-compact', 'density-ultra-compact');
+        if (d === 'compact') paper.classList.add('density-compact');
+        if (d === 'ultra-compact') paper.classList.add('density-ultra-compact');
+        const available =
+          paper.clientHeight -
+          (parseFloat(getComputedStyle(paper).paddingTop) +
+            parseFloat(getComputedStyle(paper).paddingBottom) +
+            12);
+        let used = 0;
+        let count = 0;
+        for (const block of measured) {
+          const height = block.getBoundingClientRect().height;
+          if (count > 0 && used + height > available) break;
+          used += height;
+          count += 1;
+        }
+        if (paper.scrollHeight > paper.clientHeight && count === blocks.length)
+          count = Math.max(
+            1,
+            Math.floor((blocks.length * paper.clientHeight) / paper.scrollHeight),
+          );
+        return Math.max(1, Math.min(blocks.length, count));
+      };
+
+      let count = countFitting('normal');
+      let nextDensity: 'normal' | 'compact' | 'ultra-compact' = 'normal';
+      if (keepSingleFrontPage && count < blocks.length) {
+        count = countFitting('compact');
+        nextDensity = 'compact';
+        if (count < blocks.length) {
+          count = countFitting('ultra-compact');
+          nextDensity = 'ultra-compact';
+        }
+        count = blocks.length;
       }
-      if (paper.scrollHeight > paper.clientHeight && count === blocks.length)
-        count = Math.max(
-          1,
-          Math.floor((blocks.length * paper.clientHeight) / paper.scrollHeight),
-        );
-      setFrontCount(Math.max(1, Math.min(blocks.length, count)));
+      paper.classList.remove('density-compact', 'density-ultra-compact');
+      setDensity(nextDensity);
+      setFrontCount(count);
     };
     measure();
     const timer = window.setTimeout(measure, 100);
@@ -496,7 +527,7 @@ function PaginatedPaper({
       window.clearTimeout(timer);
       observer?.disconnect();
     };
-  }, [blocks]);
+  }, [blocks, keepSingleFrontPage]);
   const front = blocks.slice(0, frontCount);
   const back = blocks.slice(frontCount);
   const mark = (items: PaginationBlock[]) =>
@@ -513,7 +544,7 @@ function PaginatedPaper({
         </article>
       </div>
       <PaperPreviewFrame label="A4表面">
-        {renderPage(front, undefined, false)}
+        {renderPage(front, undefined, false, density)}
       </PaperPreviewFrame>
       <PaperPreviewFrame label="A4裏面">
         {renderPage(
@@ -522,6 +553,7 @@ function PaginatedPaper({
             : [],
           backExtra,
           true,
+          'normal',
         )}
       </PaperPreviewFrame>
     </>
@@ -561,7 +593,6 @@ function IndoorStationPaper({
             <div className={`train-station-heading train-departure-heading ${trainJourney.departure.stationName.length >= 7 ? 'train-heading-compact' : ''}`}>
               <span className="train-action-label">乗る</span>
               <strong className="train-station-name">{trainJourney.departure.stationName}</strong>
-              <strong className="train-station-time">{trainJourney.departure.time}発</strong>
             </div>
             <span className="train-route-line train-departure-route">
               {trainJourney.departure.routeName}　{trainJourney.departure.headsign}行
@@ -582,7 +613,6 @@ function IndoorStationPaper({
             <div className={`train-station-heading train-arrival-heading ${trainJourney.arrival.stationName.length >= 7 ? 'train-heading-compact' : ''}`}>
               <span className="train-action-label">降りる</span>
               <strong className="train-station-name">{trainJourney.arrival.stationName}</strong>
-              <strong className="train-station-time">{trainJourney.arrival.time}着</strong>
             </div>
             <strong className="train-arrival-platform">
               {trainJourney.arrival.platformDisplayLabel}
@@ -622,12 +652,19 @@ function IndoorStationPaper({
     pageBlocks: PaginationBlock[],
     extra?: WalkingRoute,
     back = false,
+    density: 'normal' | 'compact' | 'ultra-compact' = 'normal',
   ) => {
     if (back && backContent) {
       return backContent;
     }
+    const densityClass =
+      density === 'compact'
+        ? ' density-compact'
+        : density === 'ultra-compact'
+          ? ' density-ultra-compact'
+          : '';
     return (
-      <article className="paper arrival-station-paper front-page">
+      <article className={`paper arrival-station-paper front-page${densityClass}`}>
         <div className="arrival-sections">
           {pageBlocks.map((block) => (
             <div key={block.id}>{block.node}</div>
@@ -645,6 +682,7 @@ function IndoorStationPaper({
     <PaginatedPaper
       blocks={blocks}
       backExtra={backRoute ?? currentPaginationRoute}
+      keepSingleFrontPage={Boolean(backContent)}
       renderPage={renderPage}
     />
   );
@@ -1299,7 +1337,7 @@ function UnavailableCoursePaper({
       className={`paper ${back ? 'back-page' : 'front-page'} unavailable-course-paper`}
     >
       <header>
-        <span>迷わないおでかけ紙　{back ? '裏' : '表'}</span>
+        <span>えきでるガイド　{back ? '裏' : '表'}</span>
         <span>{course.label}</span>
       </header>
       <h1>
@@ -1323,16 +1361,6 @@ export default function App() {
   const defaultCourse = outingCoursePresets[0];
   const debugEnabled = new URLSearchParams(window.location.search).get('debug') === '1';
   const [selectedCourseId, setSelectedCourseId] = useState(defaultCourse.id);
-  const [selectedOperator, setSelectedOperator] = useState<'oedo' | 'jr-east'>('oedo');
-  const [lastCourseByOperator, setLastCourseByOperator] = useState<{
-    oedo: string;
-    'jr-east': string;
-  }>({
-    oedo: oedoCoursePresets[0].id,
-    'jr-east': jrEastCoursePresets[0].id,
-  });
-  const visibleCoursePresets =
-    selectedOperator === 'jr-east' ? jrEastCoursePresets : oedoCoursePresets;
   const course = outingCoursePresetById.get(selectedCourseId) ?? defaultCourse;
 
   const arrivalDataset = useMemo(
@@ -1364,22 +1392,31 @@ export default function App() {
     );
   }, [exitGroups, course.preferredExitId]);
 
-  const [selectedExitLabel, setSelectedExitLabel] = useState<string | null>(null);
+  const [manualExitSelection, setManualExitSelection] = useState<{
+    courseId: string;
+    label: string;
+  } | null>(null);
+  const [routeProfileId, setRouteProfileId] = useState<MobilityProfileId>('balanced');
+  const [isModeHelpOpen, setIsModeHelpOpen] = useState(false);
+  const modeHelpRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setSelectedExitLabel(defaultExitGroup?.label ?? null);
-  }, [course.id, defaultExitGroup?.label]);
-
-  const activeExitGroup = useMemo(() => {
-    return (
-      exitGroups.find((g) => g.label === selectedExitLabel) ?? defaultExitGroup
-    );
-  }, [exitGroups, selectedExitLabel, defaultExitGroup]);
-
-  const isDefaultExit = useMemo(() => {
-    if (!activeExitGroup) return true;
-    return isExitGroupMatchingPreferred(activeExitGroup, course.preferredExitId);
-  }, [activeExitGroup, course.preferredExitId]);
+    if (!isModeHelpOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (modeHelpRef.current && !modeHelpRef.current.contains(e.target as Node)) {
+        setIsModeHelpOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsModeHelpOpen(false);
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isModeHelpOpen]);
 
   const [query, setQuery] = useState<RailJourneyQuery>({
     originName: course.originStationName,
@@ -1387,7 +1424,6 @@ export default function App() {
     departureDate: '2026-09-21',
     departureTime: '07:00',
   });
-  const courseScrollerRef = useRef<HTMLDivElement>(null);
   const previewPagesRef = useRef<HTMLDivElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -1416,6 +1452,102 @@ export default function App() {
     () => staticGtfsRailJourneyRepository.findDirectJourney(query),
     [query],
   );
+
+  const arrivalPlatformResolution = useMemo(() => {
+    if (!searchResult.ok || !arrivalDataset || course.arrivalPlatformAssignments.length === 0) {
+      return null;
+    }
+    const resolved = resolveArrivalPlatform(
+      searchResult.leg,
+      arrivalDataset.station.id,
+      course.arrivalPlatformAssignments,
+    );
+    return resolved.ok ? resolved.connection : null;
+  }, [searchResult, arrivalDataset, course.arrivalPlatformAssignments]);
+
+  const exitAccessibilityList = useMemo(() => {
+    if (!arrivalGraph || !arrivalDataset || !arrivalPlatformResolution || exitGroups.length === 0) {
+      return [];
+    }
+    const compressionContext = buildRegisteredStationMapCompressionContext(
+      arrivalDataset.station.id,
+      arrivalGraph,
+    );
+    return summarizeExitAccessibility(
+      arrivalGraph,
+      arrivalPlatformResolution.platformId,
+      exitGroups,
+      compressionContext,
+      defaultExitGroup,
+    );
+  }, [arrivalGraph, arrivalDataset, arrivalPlatformResolution, exitGroups, defaultExitGroup]);
+
+  const exitAccessibilityByLabel = useMemo(
+    () => new Map(exitAccessibilityList.map((item) => [item.group.label, item])),
+    [exitAccessibilityList],
+  );
+
+  const autoElevatorExitDecision = useMemo(() => {
+    if (routeProfileId !== 'elevator-preferred' || !defaultExitGroup || exitAccessibilityList.length === 0) {
+      return null;
+    }
+    const defaultAccess = exitAccessibilityByLabel.get(defaultExitGroup.label);
+    if (defaultAccess?.elevatorOnly) {
+      return { kind: 'default-is-ev' as const, group: defaultExitGroup };
+    }
+    const byDistance = (
+      a: (typeof exitAccessibilityList)[number],
+      b: (typeof exitAccessibilityList)[number],
+    ) => (a.distanceFromReferenceMeters ?? 99999) - (b.distanceFromReferenceMeters ?? 99999);
+
+    const bestEvOnly = exitAccessibilityList
+      .filter((item) => item.elevatorOnly && item.group.label !== defaultExitGroup.label)
+      .sort(byDistance)[0];
+    if (bestEvOnly) {
+      return {
+        kind: 'auto-switched-ev' as const,
+        group: bestEvOnly.group,
+        fromLabel: defaultExitGroup.label,
+        distanceMeters: bestEvOnly.distanceFromReferenceMeters,
+      };
+    }
+
+    if (!defaultAccess?.stepFree) {
+      const bestStepFree = exitAccessibilityList
+        .filter((item) => item.stepFree && item.group.label !== defaultExitGroup.label)
+        .sort(byDistance)[0];
+      if (bestStepFree) {
+        return {
+          kind: 'auto-switched-stepfree' as const,
+          group: bestStepFree.group,
+          fromLabel: defaultExitGroup.label,
+          distanceMeters: bestStepFree.distanceFromReferenceMeters,
+        };
+      }
+    }
+
+    return {
+      kind: 'no-pure-ev-at-station' as const,
+      group: defaultExitGroup,
+      hasStairs: !defaultAccess?.stepFree,
+    };
+  }, [routeProfileId, defaultExitGroup, exitAccessibilityList, exitAccessibilityByLabel]);
+
+  const manualExitGroup = useMemo(() => {
+    if (manualExitSelection?.courseId !== course.id) return null;
+    return exitGroups.find((g) => g.label === manualExitSelection.label) ?? null;
+  }, [manualExitSelection, course.id, exitGroups]);
+
+  const activeExitGroup = useMemo(() => {
+    if (manualExitGroup) return manualExitGroup;
+    if (autoElevatorExitDecision) return autoElevatorExitDecision.group;
+    return defaultExitGroup;
+  }, [manualExitGroup, autoElevatorExitDecision, defaultExitGroup]);
+
+  const isDefaultExit = useMemo(() => {
+    if (!activeExitGroup) return true;
+    return isExitGroupMatchingPreferred(activeExitGroup, course.preferredExitId);
+  }, [activeExitGroup, course.preferredExitId]);
   const itineraryGuide = useMemo(() => {
     if (course.unavailableReason)
       return { ok: false as const, reason: course.unavailableReason };
@@ -1476,6 +1608,7 @@ export default function App() {
       arrival.connection.platformId,
       targetExitNodeIds,
       compressionContext,
+      MOBILITY_PROFILES[routeProfileId],
     );
     const stationGuide = elderlyScore
       ? buildGtfsStationGuideFromRoute(
@@ -1516,7 +1649,10 @@ export default function App() {
           metadata: stationOfficialGuidanceByStationId[dataset.station.id],
           arrivalPlatformFloor: course.arrivalPlatformFloor,
           compressionContext,
-          humanizeWalkDistance: true, humanizeGateDirection: true,
+          humanizeWalkDistance: true,
+          humanizeGateDirection: true,
+          compressConsecutiveEquipment: true,
+          profileId: routeProfileId,
         })
       : undefined;
     return stationGuide.ok
@@ -1547,7 +1683,37 @@ export default function App() {
     arrivalGraph,
     activeExitGroup,
     isDefaultExit,
+    routeProfileId,
   ]);
+
+  const recommendedStepFreeExit = useMemo(() => {
+    if (!itineraryGuide.ok || !activeExitGroup) return null;
+    const currentHasStairs = (itineraryGuide.elderlyScore?.stairs ?? 0) > 0;
+    const currentHasEscalator = (itineraryGuide.elderlyScore?.escalators ?? 0) > 0;
+    const needsAlternative =
+      currentHasStairs ||
+      (routeProfileId === 'elevator-preferred' && currentHasEscalator);
+    if (!needsAlternative) return null;
+
+    const others = exitAccessibilityList.filter(
+      (item) => item.group.label !== activeExitGroup.label,
+    );
+    const byDistance = (a: typeof others[number], b: typeof others[number]) =>
+      (a.distanceFromReferenceMeters ?? 99999) -
+      (b.distanceFromReferenceMeters ?? 99999);
+
+    const bestEvOnly = others.filter((item) => item.elevatorOnly).sort(byDistance)[0];
+    if (bestEvOnly) {
+      return { ...bestEvOnly, kind: 'elevator-only' as const, currentHasStairs };
+    }
+    if (currentHasStairs) {
+      const bestStepFree = others.filter((item) => item.stepFree).sort(byDistance)[0];
+      if (bestStepFree) {
+        return { ...bestStepFree, kind: 'step-free' as const, currentHasStairs };
+      }
+    }
+    return null;
+  }, [itineraryGuide, activeExitGroup, routeProfileId, exitAccessibilityList]);
 
   const handleSaveImage = async (mode: 'front' | 'back' | 'spread') => {
     if (isExporting) return;
@@ -1604,7 +1770,7 @@ export default function App() {
         ctx.drawImage(backImg, frontImg.width + gap, 0);
 
         const dataUrl = canvas.toDataURL('image/png');
-        const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}_見開き.png`;
+        const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}_見開き.png`;
         const a = document.createElement('a');
         a.href = dataUrl;
         a.download = filename;
@@ -1630,7 +1796,7 @@ export default function App() {
 
       if (!targetElement) return;
 
-      const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}_${suffix}.png`;
+      const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}_${suffix}.png`;
 
       const dataUrl = await toPng(targetElement, {
         pixelRatio: 2,
@@ -1680,7 +1846,7 @@ export default function App() {
       const exitLabel = itineraryGuide.ok
         ? itineraryGuide.activeExitLabel
         : '案内';
-      const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}.png`;
+      const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}.png`;
 
       let blob: Blob | null = null;
       if (frontPaper && backPaper) {
@@ -1739,7 +1905,7 @@ export default function App() {
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `迷わないおでかけ紙（${course.label}）`,
+          title: `えきでるガイド（${course.label}）`,
           text: `${course.arrivalStationName}駅 ${exitLabel}へのご案内です。`,
         });
       }
@@ -1754,44 +1920,24 @@ export default function App() {
 
   const selectCourse = (courseId: string) => {
     const next = outingCoursePresetById.get(courseId) ?? defaultCourse;
-    const isJr = jrEastCoursePresets.some((item) => item.id === next.id);
-    const operatorKey = isJr ? 'jr-east' : 'oedo';
-    setSelectedOperator(operatorKey);
-    setLastCourseByOperator((prev) => ({ ...prev, [operatorKey]: next.id }));
     setSelectedCourseId(next.id);
     setQuery((current) => ({
       ...current,
       originName: next.originStationName,
       destinationName: next.arrivalStationName,
     }));
-    window.requestAnimationFrame(() => {
-      courseScrollerRef.current
-        ?.querySelector<HTMLElement>(`[data-course-id="${next.id}"]`)
-        ?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'nearest',
-          inline: 'nearest',
-        });
-    });
-  };
-  const selectOperator = (operator: 'oedo' | 'jr-east') => {
-    setSelectedOperator(operator);
-    const targetCourseId =
-      lastCourseByOperator[operator] ??
-      (operator === 'jr-east' ? jrEastCoursePresets[0].id : oedoCoursePresets[0].id);
-    selectCourse(targetCourseId);
   };
   const selectAdjacentCourse = (direction: -1 | 1) => {
-    const currentIndex = visibleCoursePresets.findIndex(
+    const currentIndex = outingCoursePresets.findIndex(
       (item) => item.id === course.id,
     );
     const nextIndex = adjacentCourseIndex(
       currentIndex,
       direction,
-      visibleCoursePresets.length,
+      outingCoursePresets.length,
     );
     if (nextIndex < 0) return;
-    selectCourse(visibleCoursePresets[nextIndex].id);
+    selectCourse(outingCoursePresets[nextIndex].id);
   };
   useEffect(() => {
     const handleCourseKeyDown = (event: KeyboardEvent) => {
@@ -1811,214 +1957,342 @@ export default function App() {
     <main>
       {debugEnabled && <IndoorPoc />}
       <section className="editor no-print course-picker">
-        <div>
-          <div className="course-selector">
-            <div
-              className="operator-tabs"
-              role="tablist"
-              aria-label="路線・事業者の選択"
+        <div className="toolbar-primary">
+          <div className="toolbar-destination">
+            <label htmlFor="course-select" className="toolbar-label">
+              行き先
+            </label>
+            <select
+              id="course-select"
+              name="course"
+              className="course-select"
+              value={course.id}
+              onChange={(event) => selectCourse(event.target.value)}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedOperator === 'oedo'}
-                className={
-                  selectedOperator === 'oedo'
-                    ? 'operator-tab operator-tab-oedo is-selected'
-                    : 'operator-tab operator-tab-oedo'
-                }
-                onClick={() => selectOperator('oedo')}
-              >
-                <span className="operator-tab-badge">都営</span>
-                <span className="operator-tab-label">都営地下鉄大江戸線</span>
-                <small className="operator-tab-count">全{oedoCoursePresets.length}コース</small>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedOperator === 'jr-east'}
-                className={
-                  selectedOperator === 'jr-east'
-                    ? 'operator-tab operator-tab-jr is-selected'
-                    : 'operator-tab operator-tab-jr'
-                }
-                onClick={() => selectOperator('jr-east')}
-              >
-                <span className="operator-tab-badge">JR</span>
-                <span className="operator-tab-label">JR東日本（山手線主要駅）</span>
-                <small className="operator-tab-count">全{jrEastCoursePresets.length}コース</small>
-              </button>
-            </div>
-            <span className="course-selector-title">コース一覧</span>
-            <div
-              className="course-options"
-              role="group"
-              aria-label="おでかけコース"
-            >
-              {visibleCoursePresets.map((item) => (
-                <button
-                  key={item.id}
-                  data-course-id={item.id}
-                  type="button"
-                  className={
-                    item.id === course.id
-                      ? 'course-option is-selected'
-                      : 'course-option'
-                  }
-                  aria-pressed={item.id === course.id}
-                  onClick={() => selectCourse(item.id)}
-                >
-                  <span className="course-option-destination">
-                    {item.label}
-                  </span>
-                  <small className="course-option-station">
-                    （{item.arrivalStationId === '4208' ? 'JR新宿' : item.arrivalStationName}駅）
-                  </small>
-                </button>
-              ))}
-            </div>
+              <optgroup label={`都営地下鉄 大江戸線（${oedoCoursePresets.length}駅）`}>
+                {oedoCoursePresets.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}（{item.arrivalStationName}駅）
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={`JR東日本 山手線主要駅（${jrEastCoursePresets.length}駅）`}>
+                {jrEastCoursePresets.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}（{item.arrivalStationId === '4208' ? 'JR新宿' : item.arrivalStationName}駅）
+                  </option>
+                ))}
+              </optgroup>
+            </select>
           </div>
-          {exitGroups.length > 0 && (
-            <div className="exit-selector">
-              <div className="exit-selector-header">
-                <span className="exit-selector-title">地上出口</span>
-                <span className="exit-selector-hint">
-                  （選んだ出口に応じてホームからの構内経路が切り替わります。
-                  {arrivalDataset?.station.operator === '東日本旅客鉄道'
-                    ? '※JR東日本管轄の改札・出口のみ掲載'
-                    : '※都営管轄の地上出口のみ掲載'}
-                  ）
-                </span>
-              </div>
-              <div className="exit-row">
-                <div
-                  className="exit-options"
-                  role="radiogroup"
-                  aria-label="地上出口の選択"
-                >
-                  {exitGroups.map((group) => {
-                    const isSelected = group.label === activeExitGroup?.label;
-                    return (
-                      <button
-                        key={group.label}
-                        type="button"
-                        className={
-                          isSelected ? 'exit-option is-selected' : 'exit-option'
-                        }
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedExitLabel(group.label)}
-                      >
-                        <span>{group.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
 
-                {itineraryGuide.ok && (
-                  <div className="paper-actions-bar no-print">
+          <div className="toolbar-route-mode" role="group" aria-label="構内ルートの選び方">
+            <div className="route-mode-segmented">
+              <button
+                type="button"
+                className="route-mode-btn"
+                aria-pressed={routeProfileId === 'balanced'}
+                onClick={() => {
+                  setRouteProfileId('balanced');
+                  setManualExitSelection(null);
+                }}
+              >
+                標準
+              </button>
+              <button
+                type="button"
+                className="route-mode-btn"
+                aria-pressed={routeProfileId === 'elevator-preferred'}
+                onClick={() => {
+                  setRouteProfileId('elevator-preferred');
+                  setManualExitSelection(null);
+                }}
+              >
+                🛗 EV優先
+              </button>
+            </div>
+            <div className="route-mode-help-wrap" ref={modeHelpRef}>
+              <button
+                type="button"
+                className="route-mode-help-btn"
+                aria-label="エレベーター優先モードの説明を表示"
+                aria-expanded={isModeHelpOpen}
+                title="EV優先モードとは？"
+                onClick={() => setIsModeHelpOpen((prev) => !prev)}
+              >
+                ?
+              </button>
+              {isModeHelpOpen && (
+                <div className="route-mode-help-popover" role="dialog" aria-label="エレベーター優先モードの説明">
+                  <div className="route-mode-help-header">
+                    <strong>EV優先（階段・エスカレーター回避）とは？</strong>
                     <button
                       type="button"
-                      className="paper-action-btn print-btn"
-                      onClick={() => window.print()}
+                      className="route-mode-help-close"
+                      aria-label="閉じる"
+                      onClick={() => setIsModeHelpOpen(false)}
                     >
-                      🖨️ 印刷
+                      ✕
                     </button>
-                    <div
-                      className="paper-actions-menu-container"
-                      ref={menuContainerRef}
+                  </div>
+                  <p>
+                    手押し車（シルバーカー）・車いす・ベビーカー・大きな荷物がある方や、エスカレーターの乗り降りが不安な方向けに、<b>エスカレーターも使わないエレベーターのみの経路</b>を優先します。
+                  </p>
+                  <p className="route-mode-help-sub">
+                    ※目的地の最寄り出口に地上行きエレベーターがない場合は、同じ駅のエレベーターがある出口へ自動で切り替えます。
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {itineraryGuide.ok && (
+            <div className="paper-actions-bar no-print">
+              <button
+                type="button"
+                className="paper-action-btn print-btn"
+                onClick={() => window.print()}
+              >
+                🖨️ 印刷
+              </button>
+              <div
+                className="paper-actions-menu-container"
+                ref={menuContainerRef}
+              >
+                <button
+                  type="button"
+                  className="paper-action-menu-trigger"
+                  onClick={() => setIsMenuOpen((prev) => !prev)}
+                  aria-expanded={isMenuOpen}
+                  disabled={isExporting}
+                >
+                  <span>💾 保存</span>
+                  <span className="dropdown-caret">
+                    {isMenuOpen ? '▴' : '▾'}
+                  </span>
+                </button>
+                {isMenuOpen && (
+                  <div className="paper-actions-dropdown" role="menu">
+                    <button
+                      type="button"
+                      className="paper-dropdown-item"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        handleSaveImage('spread');
+                      }}
+                      disabled={isExporting}
                     >
+                      🖼️ 見開き画像を保存
+                    </button>
+                    <button
+                      type="button"
+                      className="paper-dropdown-item"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        handleSaveImage('front');
+                      }}
+                      disabled={isExporting}
+                    >
+                      📄 表面のみ保存
+                    </button>
+                    <button
+                      type="button"
+                      className="paper-dropdown-item"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        handleSaveImage('back');
+                      }}
+                      disabled={isExporting}
+                    >
+                      📄 裏面のみ保存
+                    </button>
+                    {canShare && (
                       <button
                         type="button"
-                        className="paper-action-menu-trigger"
-                        onClick={() => setIsMenuOpen((prev) => !prev)}
-                        aria-expanded={isMenuOpen}
+                        className="paper-dropdown-item share-item"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          handleShare();
+                        }}
                         disabled={isExporting}
                       >
-                        <span>💾 画像を保存</span>
-                        <span className="dropdown-caret">
-                          {isMenuOpen ? '▴' : '▾'}
-                        </span>
+                        📱 LINE・SNSで送る
                       </button>
-                      {isMenuOpen && (
-                        <div className="paper-actions-dropdown" role="menu">
-                          <button
-                            type="button"
-                            className="paper-dropdown-item"
-                            onClick={() => {
-                              setIsMenuOpen(false);
-                              handleSaveImage('spread');
-                            }}
-                            disabled={isExporting}
-                          >
-                            🖼️ 見開き画像を保存
-                          </button>
-                          <button
-                            type="button"
-                            className="paper-dropdown-item"
-                            onClick={() => {
-                              setIsMenuOpen(false);
-                              handleSaveImage('front');
-                            }}
-                            disabled={isExporting}
-                          >
-                            📄 表面のみ保存
-                          </button>
-                          <button
-                            type="button"
-                            className="paper-dropdown-item"
-                            onClick={() => {
-                              setIsMenuOpen(false);
-                              handleSaveImage('back');
-                            }}
-                            disabled={isExporting}
-                          >
-                            📄 裏面のみ保存
-                          </button>
-                          {canShare && (
-                            <button
-                              type="button"
-                              className="paper-dropdown-item share-item"
-                              onClick={() => {
-                                setIsMenuOpen(false);
-                                handleShare();
-                              }}
-                              disabled={isExporting}
-                            >
-                              📱 LINE・SNSで送る
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    {isExporting && (
-                      <span className="exporting-indicator">画像生成中...</span>
                     )}
                   </div>
                 )}
               </div>
+              {isExporting && (
+                <span className="exporting-indicator">画像生成中...</span>
+              )}
             </div>
           )}
-          {debugEnabled && (
-            <>
-              <h1>
-                {itineraryGuide.ok
-                  ? `${course.label}への往路を接続中`
-                  : `${course.label}コース`}
-              </h1>
-              <p>
-                {itineraryGuide.ok
-                  ? `列車 ${itineraryGuide.connection.leg.tripId}から${course.arrivalStationName}駅の構内案内へ接続しています。`
-                  : itineraryGuide.reason}
-              </p>
-              {itineraryGuide.ok && itineraryGuide.elderlyScore && (
-                <p className="network-note">
-                  <b>高齢者向け route scoring:</b>{' '}
-                  {formatElderlyRouteScore(itineraryGuide.elderlyScore)}
-                </p>
-              )}
-            </>
-          )}
         </div>
+
+        {exitGroups.length > 0 && (
+          <div className="exit-selector">
+            <div className="exit-row">
+              <span className="exit-selector-title">地上出口</span>
+              <div
+                className="exit-options"
+                role="group"
+                aria-label="地上出口の選択"
+              >
+                {exitGroups.map((group) => {
+                  const isSelected = group.label === activeExitGroup?.label;
+                  const access = exitAccessibilityByLabel.get(group.label);
+                  return (
+                    <button
+                      key={group.label}
+                      type="button"
+                      className={
+                        isSelected ? 'exit-option is-selected' : 'exit-option'
+                      }
+                      aria-pressed={isSelected}
+                      title={
+                        access?.elevatorOnly
+                          ? `${group.label}（エレベーターのみで移動可能）`
+                          : access?.stepFree
+                            ? `${group.label}（階段なしで移動可能）`
+                            : undefined
+                      }
+                      onClick={() =>
+                        setManualExitSelection({
+                          courseId: course.id,
+                          label: group.label,
+                        })
+                      }
+                    >
+                      <span>{group.label}</span>
+                      {access?.elevatorOnly ? (
+                        <span className="exit-badge-ev" aria-label="エレベーターのみ可">
+                          EV可
+                        </span>
+                      ) : access?.stepFree ? (
+                        <span className="exit-badge-stepfree" aria-label="階段なし">
+                          階段なし
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="exit-selector-hint">
+                {arrivalDataset?.station.operator === '東日本旅客鉄道'
+                  ? '※JR東日本管轄のみ'
+                  : '※都営管轄のみ'}
+              </span>
+            </div>
+              {!manualExitGroup && autoElevatorExitDecision?.kind === 'auto-switched-ev' && (
+                <div className="accessibility-suggestion is-auto-switched" role="status">
+                  <span>
+                    🛗 <b>{autoElevatorExitDecision.fromLabel}</b>には地上行きエレベーターがないため、エレベーターのみで出られる<b>「{autoElevatorExitDecision.group.label}」</b>
+                    {autoElevatorExitDecision.distanceMeters !== undefined
+                      ? `（約${autoElevatorExitDecision.distanceMeters}m）`
+                      : ''}
+                    に自動で切り替えて表示しています。
+                  </span>
+                  <button
+                    type="button"
+                    className="accessibility-revert-btn"
+                    onClick={() =>
+                      setManualExitSelection({
+                        courseId: course.id,
+                        label: autoElevatorExitDecision.fromLabel,
+                      })
+                    }
+                  >
+                    元の{autoElevatorExitDecision.fromLabel}を表示
+                  </button>
+                </div>
+              )}
+              {!manualExitGroup && autoElevatorExitDecision?.kind === 'auto-switched-stepfree' && (
+                <div className="accessibility-suggestion is-auto-switched" role="status">
+                  <span>
+                    ℹ️ この駅の公開データにはエレベーター単独の地上出口がないため、階段を使わずに出られる<b>「{autoElevatorExitDecision.group.label}」</b>（エスカレーター併用）に切り替えて表示しています。
+                  </span>
+                  <button
+                    type="button"
+                    className="accessibility-revert-btn"
+                    onClick={() =>
+                      setManualExitSelection({
+                        courseId: course.id,
+                        label: autoElevatorExitDecision.fromLabel,
+                      })
+                    }
+                  >
+                    元の{autoElevatorExitDecision.fromLabel}を表示
+                  </button>
+                </div>
+              )}
+              {!manualExitGroup && autoElevatorExitDecision?.kind === 'no-pure-ev-at-station' && (
+                <div className="accessibility-suggestion is-station-limit" role="status">
+                  <span>
+                    ℹ️ この駅の公開データには地上までのエレベーター単独経路がないため、
+                    {autoElevatorExitDecision.hasStairs
+                      ? '階段回数を最小限に抑えた経路を表示しています。'
+                      : '階段を使わないエスカレーター併用の経路を表示しています。'}
+                  </span>
+                </div>
+              )}
+              {recommendedStepFreeExit && (
+                <div className="accessibility-suggestion" role="status">
+                  <span>
+                    {routeProfileId === 'elevator-preferred' ? (
+                      <>
+                        ⚠️ 選択中の<b>{activeExitGroup?.label}</b>には地上行きエレベーターがないため、
+                        {recommendedStepFreeExit.currentHasStairs ? 'エスカレーター・階段' : 'エスカレーター'}
+                        を含む経路を表示しています。エレベーターのみで出られる出口：
+                      </>
+                    ) : (
+                      <>
+                        💡 現在の<b>{activeExitGroup?.label}</b>は途中に階段があります。
+                        {recommendedStepFreeExit.kind === 'elevator-only'
+                          ? 'エレベーターのみで出られる最寄り出口：'
+                          : '階段を使わずに出られる最寄り出口：'}
+                      </>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="accessibility-suggestion-btn"
+                    onClick={() =>
+                      setManualExitSelection({
+                        courseId: course.id,
+                        label: recommendedStepFreeExit.group.label,
+                      })
+                    }
+                  >
+                    {recommendedStepFreeExit.kind === 'elevator-only' ? '🛗 ' : ''}
+                    {recommendedStepFreeExit.group.label}に切り替える
+                    {recommendedStepFreeExit.distanceFromReferenceMeters !== undefined
+                      ? `（約${recommendedStepFreeExit.distanceFromReferenceMeters}m）`
+                      : ''}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        {debugEnabled && (
+          <>
+            <h1>
+              {itineraryGuide.ok
+                ? `${course.label}への往路を接続中`
+                : `${course.label}コース`}
+            </h1>
+            <p>
+              {itineraryGuide.ok
+                ? `列車 ${itineraryGuide.connection.leg.tripId}から${course.arrivalStationName}駅の構内案内へ接続しています。`
+                : itineraryGuide.reason}
+            </p>
+            {itineraryGuide.ok && itineraryGuide.elderlyScore && (
+              <p className="network-note">
+                <b>高齢者向け route scoring:</b>{' '}
+                {formatElderlyRouteScore(itineraryGuide.elderlyScore)}
+              </p>
+            )}
+          </>
+        )}
       </section>
       {debugEnabled && itineraryGuide.ok && (
         <details className="no-print network-note">
@@ -2081,6 +2355,28 @@ export default function App() {
           )}
         </div>
       </section>
+      <footer className="app-disclaimer-footer no-print">
+        <div className="app-disclaimer-inner">
+          <p className="app-disclaimer-Alert">
+            <strong>ご利用上の注意・免責事項：</strong>
+            本アプリケーションが利用する公共交通データは、公共交通オープンデータセンターにおいて提供されるものです。公共交通事業者により提供されたデータを元にしていますが、必ずしも正確・完全なものとは限りません（エレベーター等の設備点検・工事情報やリアルタイム運行状況は反映されません）。
+            <strong>本アプリケーションの表示内容や操作について、公共交通事業者への直接の問合せは行わないでください。</strong>
+          </p>
+          <p className="app-disclaimer-meta">
+            <span>
+              データ出典：東京都交通局・東日本旅客鉄道・公共交通オープンデータ協議会（GTFS / GTFS-Pathways, CC BY 4.0）／国土交通省 ほこナビDP（PDL 1.0）／© OpenStreetMap contributors
+            </span>
+            <a
+              href={DEVELOPER_CONTACT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="app-disclaimer-contact"
+            >
+              本アプリに関するお問い合わせ（開発者連絡先）
+            </a>
+          </p>
+        </div>
+      </footer>
     </main>
   );
 }

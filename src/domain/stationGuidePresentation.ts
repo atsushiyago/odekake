@@ -72,7 +72,8 @@ export function buildStationGuideSections(guide: StationGuide): GuideSection[] {
   } else {
     push('platform-to-exit', 'ホームから出口へ', guide.steps.slice(0, bodyEnd))
   }
-  if (exitIndex >= 0) push('to-ground', '地上へ', guide.steps.slice(exitIndex))
+  const exitSectionTitle = guide.exit?.trim().endsWith('改札') ? '改札口へ' : '地上へ'
+  if (exitIndex >= 0) push('to-ground', exitSectionTitle, guide.steps.slice(exitIndex))
   return sections
 }
 

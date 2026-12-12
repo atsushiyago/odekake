@@ -77,7 +77,7 @@ function resolveActionDirection(step: GuideStep, graph: IndoorGraph, expectedMod
       const forward = traversal.fromNodeId === enrichment.fromStopId && traversal.toNodeId === enrichment.toStopId
       const fromFloor = forward ? enrichment.fromWalkingFloor : enrichment.toWalkingFloor
       const toFloor = forward ? enrichment.toWalkingFloor : enrichment.fromWalkingFloor
-      if (fromFloor === toFloor) return undefined
+      if (fromFloor === toFloor) continue
       const destinationLevelIndex = graph.nodes.get(traversal.toNodeId)?.levelIndex
       if (destinationLevelIndex === undefined) return undefined
       allResolved.push({ source, direction: toFloor > fromFloor ? 'up' : 'down', destinationLevelIndex,

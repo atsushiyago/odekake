@@ -17,6 +17,12 @@ export interface ElderlyRouteScore {
 }
 
 export const ELDERLY_ROUTE_DISTANCE_TIE_METERS = 10
+/** Maximum extra walking detour tolerated solely to keep vertical equipment types uniform in standard mode. */
+export const MAX_EQUIPMENT_CHANGE_DETOUR_METERS = 40
+
+export interface ElderlyRouteSelectionOptions {
+  maxEquipmentChangeDetourMeters?: number
+}
 
 export type MobilityProfileId = 'balanced' | 'escalator-preferred' | 'elevator-preferred'
 export interface MobilityProfile {
@@ -249,7 +255,10 @@ function canonicalTraversalKey(candidate: ElderlyRouteScore): string {
  * Distance equivalence is anchored once to the hard-priority group's minimum,
  * not to each pair (which would make the preference non-transitive).
  */
-export function selectBestElderlyRoute(candidates: readonly ElderlyRouteScore[]): ElderlyRouteScore | null {
+export function selectBestElderlyRoute(
+  candidates: readonly ElderlyRouteScore[],
+  options?: ElderlyRouteSelectionOptions,
+): ElderlyRouteScore | null {
   let group = candidates.filter(candidate => {
     const { route } = candidate
     return [candidate.stairs, candidate.equipmentChanges, candidate.decisionPoints,
@@ -267,6 +276,23 @@ export function selectBestElderlyRoute(candidates: readonly ElderlyRouteScore[])
     group = group.filter(candidate => value(candidate) === minimum)
   }
   retainMinimum(candidate => candidate.stairs)
+  if (
+    options?.maxEquipmentChangeDetourMeters !== undefined &&
+    Number.isFinite(options.maxEquipmentChangeDetourMeters)
+  ) {
+    const minDistanceAtMinStairs = group.reduce(
+      (best, candidate) => Math.min(best, candidate.distanceMeters),
+      Infinity,
+    )
+    const withinDetourCap = group.filter(
+      candidate =>
+        candidate.distanceMeters <=
+        minDistanceAtMinStairs + options.maxEquipmentChangeDetourMeters!,
+    )
+    if (withinDetourCap.length) {
+      group = withinDetourCap
+    }
+  }
   retainMinimum(candidate => candidate.equipmentChanges)
   retainMinimum(candidate => candidate.decisionPoints)
   const minimumDistance = group.reduce((best, candidate) => Math.min(best, candidate.distanceMeters), Infinity)
@@ -381,12 +407,39 @@ export function selectBestMobilityRoute(graph: IndoorGraph, candidates: readonly
 }
 
 /**
- * Collects the repository's existing route variants, then chooses a route
+ * Selects a route prioritizing step-free elevator travel (minimizing stairs first,
+ * then minimizing escalator reliance so wheelchair/stroller/elevator-only users get
+ * pure-elevator paths whenever available in GTFS-Pathways).
+ */
+export function selectBestElevatorPriorityRoute(
+  candidates: readonly ElderlyRouteScore[],
+): ElderlyRouteScore | null {
+  let group = candidates.filter(candidate => selectBestElderlyRoute([candidate]) !== null)
+  if (!group.length) return null
+  const retainMinimum = (value: (candidate: ElderlyRouteScore) => number) => {
+    const minimum = group.reduce((best, candidate) => Math.min(best, value(candidate)), Infinity)
+    group = group.filter(candidate => value(candidate) === minimum)
+  }
+  retainMinimum(candidate => candidate.stairs)
+  retainMinimum(candidate => candidate.escalators)
+  retainMinimum(candidate => (candidate.elevators > 0 ? 0 : 1))
+  retainMinimum(candidate => candidate.decisionPoints)
+  const minimumDistance = group.reduce((best, candidate) => Math.min(best, candidate.distanceMeters), Infinity)
+  group = group.filter(candidate => candidate.distanceMeters <= minimumDistance + ELDERLY_ROUTE_DISTANCE_TIE_METERS)
+  retainMinimum(candidate => candidate.equipmentUses)
+  retainMinimum(candidate => candidate.distanceMeters)
+  return group.reduce((best, candidate) => canonicalTraversalKey(candidate) < canonicalTraversalKey(best) ? candidate : best)
+}
+
+/**
+ * Collects the repository's route variants, then chooses a route
  * using transparent elderly-oriented criteria. No station or pathway IDs are
  * embedded here; official car-position wording remains separate data.
  */
 export function findBestElderlyRoute(graph: IndoorGraph, platformId: string, exitIds: string[], compressionContext?: IndoorRouteCompressionContext, profile: MobilityProfile = MOBILITY_PROFILES.balanced): ElderlyRouteScore | null {
-  const variants = ['shortest', 'avoid-stairs', 'elevator-priority', 'escalator-priority'] as const
+  const variants = profile.id === 'elevator-preferred'
+    ? (['shortest', 'avoid-stairs', 'minimize-stairs', 'elevator-only', 'elevator-first', 'elevator-priority', 'escalator-priority'] as const)
+    : (['shortest', 'avoid-stairs', 'minimize-stairs', 'elevator-priority', 'escalator-priority'] as const)
   const candidates = new Map<string, ElderlyRouteScore>()
   for (const exitId of exitIds) {
     for (const preference of variants) {
@@ -398,7 +451,14 @@ export function findBestElderlyRoute(graph: IndoorGraph, platformId: string, exi
     }
   }
   const scores = [...candidates.values()]
-  if (profile.id === 'balanced') return selectBestElderlyRoute(scores)
+  if (profile.id === 'balanced') {
+    return selectBestElderlyRoute(scores, {
+      maxEquipmentChangeDetourMeters: MAX_EQUIPMENT_CHANGE_DETOUR_METERS,
+    })
+  }
+  if (profile.id === 'elevator-preferred') {
+    return selectBestElevatorPriorityRoute(scores)
+  }
   return selectBestMobilityRoute(graph, scores, profile, compressionContext).selected?.score ?? null
 }
 

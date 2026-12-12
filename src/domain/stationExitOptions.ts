@@ -1,5 +1,6 @@
-import type { IndoorGraph } from './indoorRouting'
+import type { IndoorGraph, IndoorRouteCompressionContext } from './indoorRouting'
 import { formatExitLabel } from './paperLabels'
+import { findBestElderlyRoute, MOBILITY_PROFILES } from './elderlyRouteScoring'
 
 export interface AvailableExitGroup {
   label: string
@@ -101,4 +102,75 @@ export function isExitGroupMatchingPreferred(
   if (!preferredExitId) return false
   const preferredIds = Array.isArray(preferredExitId) ? preferredExitId : [preferredExitId]
   return group.nodeIds.some((id) => preferredIds.includes(id))
+}
+
+export interface ExitAccessibilitySummary {
+  group: AvailableExitGroup
+  /** Reachable with 0 stairs (escalators and/or elevators only). */
+  stepFree: boolean
+  /** Reachable using elevators and walkways only (0 stairs and 0 escalators). */
+  elevatorOnly: boolean
+  minStairs: number
+  distanceFromReferenceMeters?: number
+}
+
+function haversineDistanceMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const earthRadiusMeters = 6_371_000
+  const toRad = (deg: number) => (deg * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  return Math.round(2 * earthRadiusMeters * Math.asin(Math.sqrt(a)))
+}
+
+/**
+ * Evaluates step-free and elevator-only reachability for every exit group at a station
+ * from the arrival platform, ranked by proximity to a reference exit when provided.
+ */
+export function summarizeExitAccessibility(
+  graph: IndoorGraph,
+  platformId: string,
+  exitGroups: readonly AvailableExitGroup[],
+  compressionContext?: IndoorRouteCompressionContext,
+  referenceExit?: AvailableExitGroup | null,
+): ExitAccessibilitySummary[] {
+  return exitGroups.map((group) => {
+    const evRoute = findBestElderlyRoute(
+      graph,
+      platformId,
+      group.nodeIds,
+      compressionContext,
+      MOBILITY_PROFILES['elevator-preferred'],
+    )
+    const minStairs = evRoute?.stairs ?? Number.POSITIVE_INFINITY
+    const stepFree = evRoute !== null && evRoute.stairs === 0
+    const elevatorOnly =
+      evRoute !== null && evRoute.stairs === 0 && evRoute.escalators === 0
+    const distanceFromReferenceMeters =
+      referenceExit?.lat !== undefined &&
+      referenceExit?.lon !== undefined &&
+      group.lat !== undefined &&
+      group.lon !== undefined
+        ? haversineDistanceMeters(
+            referenceExit.lat,
+            referenceExit.lon,
+            group.lat,
+            group.lon,
+          )
+        : undefined
+    return {
+      group,
+      stepFree,
+      elevatorOnly,
+      minStairs,
+      distanceFromReferenceMeters,
+    }
+  })
 }

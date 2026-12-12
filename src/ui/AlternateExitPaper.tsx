@@ -192,7 +192,7 @@ export function AlternateExitPaper({
         </section>
 
         <footer className="alternate-exit-footer">
-          <span>迷わないおでかけ紙 — オープンデータ（GTFS-Pathways & OpenStreetMap）より自動生成</span>
+          <span>えきでるガイド — オープンデータ（GTFS-Pathways & OpenStreetMap）より自動生成</span>
         </footer>
       </div>
     </article>

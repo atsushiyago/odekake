@@ -1,4 +1,5 @@
 import type { StationOfficialGuidance } from '../data/stationOfficialGuidance'
+import { stationCarNumberingByStationId, type PlatformCarNumbering } from '../data/stationCarNumbering'
 import { findPlatformGateLevelConsensus, platformOriginNodes, type IndoorGraph, type IndoorRoute, type IndoorRouteCompressionContext } from './indoorRouting'
 import { presentOfficialHomeGuidance } from './officialGuidancePresentation'
 import { fareGateIdentity } from './routeOrder'
@@ -6,6 +7,7 @@ import { findSafeGateRejoin } from './safeRejoin'
 import { withFareGateExitDirections, withStationGuidePresentation, withWalkDistanceInstructions } from './stationGuidePresentation'
 import type { GuideStep, StationGuide } from './types'
 import { withVerifiedVerticalMovementInstructions } from './verticalMovementPresentation'
+import type { MobilityProfileId } from './elderlyRouteScoring'
 
 function stepBearingDegrees(step: GuideStep, graph: IndoorGraph): number | undefined {
   const fromId = step.evidence?.fromNodeId
@@ -44,8 +46,9 @@ export function estimatePlatformCarPositionLabel(
   graph: IndoorGraph,
   platformId: string,
   originId: string | undefined,
+  carNumbering: PlatformCarNumbering | undefined = stationCarNumberingByStationId[graph.stationId],
 ): string | undefined {
-  if (!originId) return undefined
+  if (!originId || !carNumbering || carNumbering.totalCars < 1) return undefined
   const origins = platformOriginNodes(graph, platformId)
   if (origins.length < 2) return undefined
   const originNode = graph.nodes.get(originId)
@@ -72,13 +75,65 @@ export function estimatePlatformCarPositionLabel(
   )
   const t = Math.max(0, Math.min(1, distFromFirst / totalSpan))
 
-  const descendingStations = new Set(['402', '423'])
-  const maxCars = ['4229', '4205', '4208', '4212', '4224', '4230'].includes(graph.stationId) ? 11 : 8
-  const carNumber = descendingStations.has(graph.stationId)
+  const maxCars = carNumbering.totalCars
+  const carNumber = carNumbering.direction === 'descending'
     ? Math.round(maxCars - t * (maxCars - 1))
     : Math.round(1 + t * (maxCars - 1))
   const clamped = Math.max(1, Math.min(maxCars, carNumber))
   return `${clamped}号車付近`
+}
+
+function formatVerticalActionInstruction(
+  facilityType: 'escalator' | 'elevator' | 'stairs',
+  verb: '上がる' | '下りる' | '進む',
+  destFloor: string | undefined,
+   mentionsGround: boolean,
+): string {
+  const equipName =
+    facilityType === 'escalator'
+      ? 'エスカレーター'
+      : facilityType === 'elevator'
+      ? 'エレベーター'
+      : '階段'
+  const effectiveFloor = destFloor ?? (mentionsGround && verb === '上がる' ? '地上' : undefined)
+  if (effectiveFloor && (verb === '上がる' || verb === '下りる')) {
+    return `${equipName}で${effectiveFloor}へ${verb}`
+  }
+  if (facilityType === 'stairs') {
+    return verb === '上がる' || verb === '下りる' ? `階段を${verb}` : '階段を使う'
+  }
+  if (facilityType === 'escalator') {
+    return verb === '上がる' || verb === '下りる' ? `エスカレーターで${verb}` : 'エスカレーターを使う'
+  }
+  return verb === '上がる' || verb === '下りる' ? `エレベーターで${verb}` : 'エレベーターで移動する'
+}
+
+function refineSingleVerticalStepInstruction(
+  step: GuideStep,
+  officialFloorsByLevelIndex: Readonly<Record<number, { label: string; sourceUrl: string }>>,
+): GuideStep {
+  if (
+    step.facility !== 'stairs' &&
+    step.facility !== 'escalator' &&
+    step.facility !== 'elevator'
+  ) {
+    return step
+  }
+  if (!step.instruction.includes('使う') && !step.instruction.includes('移動する')) {
+    return step
+  }
+  const fromLevel = step.evidence?.fromLevelIndex
+  const toLevel = step.evidence?.toLevelIndex
+  if (fromLevel === undefined || toLevel === undefined || fromLevel === toLevel) {
+    return step
+  }
+  const verb = toLevel > fromLevel ? '上がる' : '下りる'
+  const rawFloorLabel =
+    officialFloorsByLevelIndex[toLevel]?.label ??
+    (toLevel === 0 && fromLevel < 0 ? '地上' : undefined)
+  const destFloor = formatCompressedFloorDestination(rawFloorLabel)
+  const instruction = formatVerticalActionInstruction(step.facility, verb, destFloor, false)
+  return instruction === step.instruction ? step : { ...step, instruction }
 }
 
 function compressConsecutiveEquipmentSteps(
@@ -100,33 +155,52 @@ function compressConsecutiveEquipmentSteps(
       const facilityType = current.facility
       const baseBearing = stepBearingDegrees(current, graph)
       let j = i + 1
-      let lastVerticalStep = current
-      let count = 1
+      const mergedVerticalSteps: GuideStep[] = [current]
 
       while (j < steps.length) {
         const next = steps[j]
+        const prevVertical = mergedVerticalSteps.at(-1)!
+        const hasOpposingLevels = (a: GuideStep, b: GuideStep) => {
+          const aDir =
+            a.evidence?.fromLevelIndex !== undefined &&
+            a.evidence?.toLevelIndex !== undefined &&
+            a.evidence.toLevelIndex !== a.evidence.fromLevelIndex
+              ? Math.sign(a.evidence.toLevelIndex - a.evidence.fromLevelIndex)
+              : 0
+          const bDir =
+            b.evidence?.fromLevelIndex !== undefined &&
+            b.evidence?.toLevelIndex !== undefined &&
+            b.evidence.toLevelIndex !== b.evidence.fromLevelIndex
+              ? Math.sign(b.evidence.toLevelIndex - b.evidence.fromLevelIndex)
+              : 0
+          return aDir !== 0 && bDir !== 0 && aDir !== bDir
+        }
+
         if (
           next.facility === facilityType &&
-          isSameAxisBearing(baseBearing, stepBearingDegrees(next, graph))
+          !hasOpposingLevels(prevVertical, next) &&
+          isSameAxisBearing(baseBearing, stepBearingDegrees(next, graph), 50)
         ) {
-          lastVerticalStep = next
-          count++
+          mergedVerticalSteps.push(next)
           j++
         } else if (
           next.facility === undefined &&
           next.instruction.startsWith('通路') &&
           j + 1 < steps.length &&
-          steps[j + 1].facility === facilityType
+          steps[j + 1].facility === facilityType &&
+          !hasOpposingLevels(prevVertical, steps[j + 1])
         ) {
+          const rawDist = next.evidence?.distanceMeters
           const distMatch = next.instruction.match(/約(\d+)m/)
-          const dist = distMatch ? parseInt(distMatch[1], 10) : 0
+          const dist = rawDist ?? (distMatch ? parseInt(distMatch[1], 10) : 0)
           const nextVertical = steps[j + 1]
+          // Short landings (<= 6m) inside a stairwell/escalator bank may turn 90 degrees;
+          // slightly longer connectors (<= 16m) require general directional continuity.
           if (
-            dist <= 15 &&
-            isSameAxisBearing(baseBearing, stepBearingDegrees(nextVertical, graph))
+            dist <= 6 ||
+            (dist <= 16 && isSameAxisBearing(baseBearing, stepBearingDegrees(nextVertical, graph), 60))
           ) {
-            lastVerticalStep = nextVertical
-            count++
+            mergedVerticalSteps.push(nextVertical)
             j += 2
           } else {
             break
@@ -136,57 +210,64 @@ function compressConsecutiveEquipmentSteps(
         }
       }
 
-      if (count >= 2 && j > i + 1) {
+      if (mergedVerticalSteps.length >= 2 && j > i + 1) {
+        const lastVerticalStep = mergedVerticalSteps.at(-1)!
         const toLevel = lastVerticalStep.evidence?.toLevelIndex
         const fromLevel = current.evidence?.fromLevelIndex
+        const anyUp = mergedVerticalSteps.some(s => s.instruction.includes('上がる') || s.instruction.includes('上の階'))
+        const anyDown = mergedVerticalSteps.some(s => s.instruction.includes('下りる') || s.instruction.includes('下の階'))
         const isUp =
           (toLevel !== undefined && fromLevel !== undefined && toLevel > fromLevel) ||
-          current.instruction.includes('上がる') ||
-          lastVerticalStep.instruction.includes('上がる')
+          (anyUp && !anyDown)
         const isDown =
           (toLevel !== undefined && fromLevel !== undefined && toLevel < fromLevel) ||
-          current.instruction.includes('下りる') ||
-          lastVerticalStep.instruction.includes('下りる')
-        const verb = isUp ? '上がる' : isDown ? '下りる' : '進む'
+          (anyDown && !anyUp)
+        const verb: '上がる' | '下りる' | '進む' = isUp ? '上がる' : isDown ? '下りる' : '進む'
 
         const rawFloorLabel =
           toLevel !== undefined
             ? officialFloorsByLevelIndex[toLevel]?.label ??
-              (toLevel === 0 ? '地上' : undefined)
+              (toLevel === 0 && (fromLevel === undefined || fromLevel < 0) ? '地上' : undefined)
             : undefined
         const destFloor = formatCompressedFloorDestination(rawFloorLabel)
-        const equipName =
-          facilityType === 'escalator'
-            ? 'エスカレーター'
-            : facilityType === 'elevator'
-            ? 'エレベーター'
-            : '階段'
-
-        const mergedInstruction = destFloor
-          ? `${equipName}で${destFloor}へ${verb}`
-          : lastVerticalStep.instruction.includes('地上へ') ||
-            current.instruction.includes('地上へ')
-          ? `${equipName}で地上へ${verb}`
-          : `${equipName}で${verb}`
+        const mentionsGround = mergedVerticalSteps.some(s => s.instruction.includes('地上へ'))
+        const mergedInstruction = formatVerticalActionInstruction(
+          facilityType,
+          verb,
+          destFloor,
+          mentionsGround,
+        )
 
         result.push({
           ...lastVerticalStep,
           id: `compressed-${current.id}-${lastVerticalStep.id}`,
           instruction: mergedInstruction,
+          evidence: lastVerticalStep.evidence
+            ? {
+                ...lastVerticalStep.evidence,
+                fromNodeId: current.evidence?.fromNodeId ?? lastVerticalStep.evidence.fromNodeId,
+                fromLevelIndex: fromLevel,
+                toLevelIndex: toLevel,
+                edgeIds: mergedVerticalSteps.flatMap(s => s.evidence?.edgeIds ?? []),
+                routeOrder: mergedVerticalSteps.flatMap(s => s.evidence?.routeOrder ?? []),
+                pathwayEnrichments: mergedVerticalSteps.flatMap(s => s.evidence?.pathwayEnrichments ?? []),
+              }
+            : undefined,
         })
         i = j
         continue
       }
     }
 
-    result.push(current)
+    result.push(refineSingleVerticalStepInstruction(current, officialFloorsByLevelIndex))
     i++
   }
 
   return result.filter((step, idx) => {
     if (step.facility !== undefined || !step.instruction.startsWith('通路')) return true
+    const rawDist = step.evidence?.distanceMeters
     const distMatch = step.instruction.match(/約(\d+)m/)
-    const dist = distMatch ? parseInt(distMatch[1], 10) : 0
+    const dist = rawDist ?? (distMatch ? parseInt(distMatch[1], 10) : 0)
     if (dist > 10) return true
     const next = result[idx + 1]
     if (
@@ -221,9 +302,12 @@ export function buildHomeToGateGuideModel(input: {
   preferredExitNodeIds?: string[]
   selectedRoute?: IndoorRoute
   metadata?: StationOfficialGuidance
+  carNumbering?: PlatformCarNumbering
   arrivalPlatformFloor?: { label: string; levelIndex: number }
   humanizeWalkDistance?: boolean
   humanizeGateDirection?: boolean
+  compressConsecutiveEquipment?: boolean
+  profileId?: MobilityProfileId
   compressionContext?: IndoorRouteCompressionContext
 }) {
   const { graph, platformId, metadata } = input
@@ -236,6 +320,11 @@ export function buildHomeToGateGuideModel(input: {
     metadata && (!metadata.requiresLevelConsensus || consensus) ? metadata.officialGuidance : [],
     consensus?.direction,
   )
+  const officialPlatformEquipment = metadata?.officialGuidance.find(item => item.scope === 'platform-to-gate')?.equipment
+  const conflictsWithElevatorPreference =
+    input.profileId === 'elevator-preferred' &&
+    officialPlatformEquipment !== undefined &&
+    officialPlatformEquipment !== 'elevator'
   const gateIndex = presentation.steps.findIndex(step => step.facility === 'gate')
   const gate = presentation.steps[gateIndex]
   const gateIdentity = gate?.evidence
@@ -267,9 +356,20 @@ export function buildHomeToGateGuideModel(input: {
       && source.traversals.length === 1
       && source.traversals[0].fromNodeId === safeRejoin.fromNodeId
       && source.traversals[0].toNodeId === safeRejoin.toNodeId)
-  const hasHomeVertical = presentation.steps.slice(0, gateIndex < 0 ? presentation.steps.length : gateIndex)
-    .some(step => step.facility === 'stairs' || step.facility === 'elevator' || step.facility === 'escalator')
-  const wantsRejoin = metadata?.preGatePresentation === 'safe-rejoin'
+  const preGateSteps = presentation.steps.slice(0, gateIndex < 0 ? presentation.steps.length : gateIndex)
+  const preGateVerticalSteps = preGateSteps.filter(
+    step => step.facility === 'stairs' || step.facility === 'elevator' || step.facility === 'escalator',
+  )
+  const preGateVerticalCount = preGateVerticalSteps.length
+  const preGateVerticalTypes = new Set(preGateVerticalSteps.map(step => step.facility))
+  const hasHomeVertical = preGateVerticalCount > 0
+  // A single-line official summary ("take X to the gate floor") is only safe when
+  // the platform-to-gate journey does not require switching between different
+  // vertical equipment types (e.g. escalator → elevator) at an intermediate floor.
+  const wantsRejoin =
+    metadata?.preGatePresentation === 'safe-rejoin' &&
+    preGateVerticalTypes.size <= 1 &&
+    !conflictsWithElevatorPreference
   const genericInstruction = consensus ? `ホームから改札階へ${consensus.direction === 'up' ? '上がる' : '下りる'}` : undefined
   const instruction = official.homeInstruction ?? genericInstruction
   // Without proof, leave every GTFS action in place and do not prepend an
@@ -297,14 +397,22 @@ export function buildHomeToGateGuideModel(input: {
   // apply axis-aware and floor-aware compression across the route.
   let effectiveSteps: GuideStep[]
   if (homeStep) {
-    effectiveSteps = [homeStep, ...detailSteps]
-  } else if ((!safeRejoin.ok || !sameGateAsPreferredExit || !metadata) && gateIndex > 0) {
-    const preGateSteps = presentation.steps.slice(0, gateIndex)
-    const preGateVerticalCount = preGateSteps.filter(
-      s => s.facility === 'escalator' || s.facility === 'stairs' || s.facility === 'elevator',
-    ).length
-
-    if (preGateVerticalCount >= 2 || !sameGateAsPreferredExit || !metadata) {
+    if (input.compressConsecutiveEquipment && detailSteps.length > 1) {
+      const gateStep = detailSteps[0]
+      const compressedPostGate = compressConsecutiveEquipmentSteps(
+        detailSteps.slice(1),
+        graph,
+        input.compressionContext?.officialFloorsByLevelIndex,
+      )
+      effectiveSteps = [homeStep, gateStep, ...compressedPostGate]
+    } else {
+      effectiveSteps = [homeStep, ...detailSteps]
+    }
+  } else if (
+    input.compressConsecutiveEquipment ||
+    ((!safeRejoin.ok || !sameGateAsPreferredExit || !metadata) && gateIndex > 0)
+  ) {
+    if (input.compressConsecutiveEquipment || preGateVerticalCount >= 2 || !sameGateAsPreferredExit || !metadata) {
       effectiveSteps = compressConsecutiveEquipmentSteps(
         detailSteps,
         graph,
@@ -313,8 +421,41 @@ export function buildHomeToGateGuideModel(input: {
     } else {
       effectiveSteps = detailSteps
     }
+  } else if (
+    preGateVerticalCount >= 2 &&
+    detailSteps[0]?.facility === undefined &&
+    detailSteps[0]?.instruction.startsWith('通路') &&
+    (detailSteps[1]?.facility === 'escalator' ||
+      detailSteps[1]?.facility === 'elevator' ||
+      detailSteps[1]?.facility === 'stairs') &&
+    (detailSteps[0]?.evidence?.distanceMeters ?? Infinity) <= 10
+  ) {
+    effectiveSteps = detailSteps.slice(1)
   } else {
     effectiveSteps = detailSteps
+  }
+
+  // When the destination exit node itself is a ticket gate (e.g. JR "北改札", "東南改札")
+  // and there are no movement steps after passing that gate, consolidate the redundant
+  // "改札を通る -> ○○改札へ出る" pair into a single clear gate-exit instruction.
+  if (
+    input.compressConsecutiveEquipment &&
+    presentation.exit.trim().endsWith('改札') &&
+    effectiveSteps.length >= 2 &&
+    effectiveSteps.at(-1)?.facility === 'exit' &&
+    effectiveSteps.at(-2)?.facility === 'gate'
+  ) {
+    const gateStep = effectiveSteps.at(-2)!
+    const floorPrefix = gateStep.evidence?.officialFloor
+      ? `${gateStep.evidence.officialFloor.label}の`
+      : ''
+    effectiveSteps = [
+      ...effectiveSteps.slice(0, -2),
+      {
+        ...gateStep,
+        instruction: `${floorPrefix}${presentation.exit.trim()}を出る`,
+      },
+    ]
   }
 
   const shouldUseDynamicCarPosition =
@@ -327,6 +468,7 @@ export function buildHomeToGateGuideModel(input: {
         graph,
         platformId,
         input.selectedRoute?.nodes[0]?.id,
+        input.carNumbering,
       )
     : undefined
 

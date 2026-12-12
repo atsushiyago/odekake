@@ -4,7 +4,9 @@ import { buildGtfsStationGuide, buildIndoorGraph, findPlatformGateLevelConsensus
 import { withStationGuidePresentation, withWalkDistanceInstructions } from './stationGuidePresentation'
 import { presentOfficialHomeGuidance } from './officialGuidancePresentation'
 import type { OfficialGuidance } from '../data/stationOfficialGuidance'
-import { findBestElderlyRoute } from './elderlyRouteScoring'
+import { findBestElderlyRoute, MOBILITY_PROFILES } from './elderlyRouteScoring'
+import { buildHomeToGateGuideModel, estimatePlatformCarPositionLabel } from './homeToGateGuide'
+import { getStationExitGroups, summarizeExitAccessibility } from './stationExitOptions'
 import { buildRegisteredStationMapCompressionContext, registerStationMap, stationMapRegistry } from '../data/stationMaps/registry'
 import type { StationRef } from './types'
 
@@ -143,5 +145,66 @@ describe('new-station onboarding', () => {
       source: { url: 'https://example.test/official-map' },
     }]
     expect(presentOfficialHomeGuidance(guidance).homeInstruction).toBe('エスカレーターで改札階へ下りる')
+  })
+
+  it('does not guess car numbering for an unregistered station, and honors explicit data-driven carNumbering', () => {
+    const multiOriginFixture: RawGtfsPathwaysStationData = {
+      ...gtfsOnlyFixture,
+      stops: [
+        ...gtfsOnlyFixture.stops,
+        { id: 'test-boarding-north', latitude: 35.00101, longitude: 139, locationType: 4, parentPlatformId: 'test-platform', levelIndex: -2 },
+      ],
+    }
+    const graph = buildIndoorGraph(multiOriginFixture)
+    expect(estimatePlatformCarPositionLabel(graph, 'test-platform', 'test-boarding')).toBeUndefined()
+    expect(
+      estimatePlatformCarPositionLabel(graph, 'test-platform', 'test-boarding', {
+        totalCars: 10,
+        direction: 'ascending',
+      }),
+    ).toBe('1号車付近')
+    expect(
+      estimatePlatformCarPositionLabel(graph, 'test-platform', 'test-boarding', {
+        totalCars: 10,
+        direction: 'descending',
+      }),
+    ).toBe('10号車付近')
+  })
+
+  it('compresses landing-split stairs and evaluates elevator-only alternative exits for an unknown station', () => {
+    const dualExitFixture: RawGtfsPathwaysStationData = {
+      ...gtfsOnlyFixture,
+      stops: [
+        ...gtfsOnlyFixture.stops,
+        { id: 'test-ev-mid', latitude: 35.00072, longitude: 139.0002, locationType: 3, levelIndex: -1 },
+        { id: 'test-ev-exit', name: 'A2', latitude: 35.00082, longitude: 139.0002, locationType: 2, levelIndex: 0 },
+      ],
+      pathways: [
+        ...gtfsOnlyFixture.pathways,
+        { id: 'test-ev-up-1', fromStopId: 'test-walk-before', toStopId: 'test-gate-approach', mode: 5, isBidirectional: false, lengthMeters: 3 },
+        { id: 'test-ev-walk', fromStopId: 'test-gate-after', toStopId: 'test-ev-mid', mode: 1, isBidirectional: false, lengthMeters: 20 },
+        { id: 'test-ev-up-2', fromStopId: 'test-ev-mid', toStopId: 'test-ev-exit', mode: 5, isBidirectional: false, lengthMeters: 3 },
+      ],
+    }
+    const graph = buildIndoorGraph(dualExitFixture)
+    const groups = getStationExitGroups(graph)
+    const summaries = summarizeExitAccessibility(graph, 'test-platform', groups)
+    expect(summaries.find(item => item.group.label === 'A2出口')?.elevatorOnly).toBe(true)
+
+    const stairGraph = buildIndoorGraph(gtfsOnlyFixture)
+    const stairRouteResult = buildGtfsStationGuide(stairGraph, station, { platformId: 'test-platform', exitNodeId: 'test-exit' })
+    expect(stairRouteResult.ok).toBe(true)
+    if (!stairRouteResult.ok) return
+    const compressedModel = buildHomeToGateGuideModel({
+      guide: stairRouteResult.guide,
+      graph: stairGraph,
+      platformId: 'test-platform',
+      exitNodeIds: ['test-exit'],
+      humanizeWalkDistance: true,
+      compressConsecutiveEquipment: true,
+      profileId: MOBILITY_PROFILES.balanced.id,
+    })
+    expect(compressedModel.guide.steps.filter(step => step.facility === 'stairs')).toHaveLength(1)
+    expect(compressedModel.guide.steps.find(step => step.facility === 'stairs')?.instruction).toBe('階段を上がる')
   })
 })

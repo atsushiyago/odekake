@@ -7,7 +7,7 @@ import shinjukuExtraction from '../data/fixtures/jr2026-shinjuku-gtfs-pathways.j
 import tokyoExtraction from '../data/fixtures/jr2026-tokyo-gtfs-pathways.json'
 import { extractGtfsPathwaysStation, type GtfsPathwaysFeed } from '../data/adapters/gtfsPathwaysAdapter'
 import { buildGtfsStationGuideFromRoute, buildIndoorGraph } from './indoorRouting'
-import { findBestElderlyRoute } from './elderlyRouteScoring'
+import { findBestElderlyRoute, MOBILITY_PROFILES } from './elderlyRouteScoring'
 import { withStationGuidePresentation, withWalkDistanceInstructions } from './stationGuidePresentation'
 import { staticGtfsRailJourneyRepository } from '../data/repositories/staticGtfsRailJourneyRepository'
 import { allCoursePresets, outingCoursePresetById } from '../data/coursePresets'
@@ -535,5 +535,34 @@ describe('JR East Tokyo Station', () => {
     expect(koukyoCourse).toBeDefined()
     expect(koukyoCourse?.label).toBe('皇居外苑')
     expect(koukyoCourse?.arrivalStationId).toBe('4224')
+  })
+
+  it('orients Yamanote West-side vs East-side car numbers accurately and switches Shinagawa/Tokyo between standard and elevator-priority', () => {
+    const shinjukuGraph = buildIndoorGraph(extractGtfsPathwaysStation(shinjukuExtraction as GtfsPathwaysFeed, { id: '4208', name: '新宿' }))
+    const shinjukuRoute = findBestElderlyRoute(shinjukuGraph, '4208P15', ['4208N4960', '4208N4987'])!
+    // Southeast Gate is at the south end of Platform 15 (near Car 10-11, never Car 1-3)
+    const shinjukuCar = Number(estimatePlatformCarPositionLabel(shinjukuGraph, '4208P15', shinjukuRoute.originId)?.match(/\d+/)?.[0])
+    expect(shinjukuCar).toBeGreaterThanOrEqual(9)
+
+    const shibuyaGraph = buildIndoorGraph(extractGtfsPathwaysStation(shibuyaExtraction as GtfsPathwaysFeed, { id: '4205', name: '渋谷' }))
+    const shibuyaRoute = findBestElderlyRoute(shibuyaGraph, '4205P2', ['4205N1534'])!
+    // Hachiko elevator on Platform 2 is toward the north half (Car 2-4, never Car 8-11)
+    const shibuyaCar = Number(estimatePlatformCarPositionLabel(shibuyaGraph, '4205P2', shibuyaRoute.originId)?.match(/\d+/)?.[0])
+    expect(shibuyaCar).toBeLessThanOrEqual(5)
+
+    const shinagawaGraph = buildIndoorGraph(extractGtfsPathwaysStation(shinagawaExtraction as GtfsPathwaysFeed, { id: '4230', name: '品川' }))
+    const shinagawaStandard = findBestElderlyRoute(shinagawaGraph, '4230P3', ['4230N0005'], undefined, MOBILITY_PROFILES.balanced)!
+    const shinagawaEvOnly = findBestElderlyRoute(shinagawaGraph, '4230P3', ['4230N0005'], undefined, MOBILITY_PROFILES['elevator-preferred'])!
+    expect(shinagawaStandard.distanceMeters).toBeLessThan(120)
+    expect(shinagawaStandard.escalators).toBeGreaterThanOrEqual(1)
+    expect(shinagawaEvOnly.escalators).toBe(0)
+    expect(shinagawaEvOnly.elevators).toBeGreaterThanOrEqual(2)
+
+    const tokyoGraph = buildIndoorGraph(extractGtfsPathwaysStation(tokyoExtraction as GtfsPathwaysFeed, { id: '4224', name: '東京' }))
+    const tokyoStandard = findBestElderlyRoute(tokyoGraph, '4224P4', ['4224N4954'], undefined, MOBILITY_PROFILES.balanced)!
+    const tokyoEvOnly = findBestElderlyRoute(tokyoGraph, '4224P4', ['4224N4954'], undefined, MOBILITY_PROFILES['elevator-preferred'])!
+    expect(tokyoStandard.escalators).toBe(1)
+    expect(tokyoEvOnly.escalators).toBe(0)
+    expect(tokyoEvOnly.elevators).toBeGreaterThanOrEqual(1)
   })
 })

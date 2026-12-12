@@ -2,7 +2,7 @@ import type { GuideStep, StationGuide, StationRef, RouteActionSource } from './t
 import { actionSource, joinActionSources, sameTraversal, semanticActionIdentity } from './routeOrder'
 
 export type PathwayMode = 1 | 2 | 3 | 4 | 5 | 6 | 7
-export type RoutePreference = 'shortest' | 'avoid-stairs' | 'elevator-priority' | 'escalator-priority' | 'wheelchair-accessible'
+export type RoutePreference = 'shortest' | 'avoid-stairs' | 'minimize-stairs' | 'elevator-first' | 'elevator-only' | 'elevator-priority' | 'escalator-priority' | 'wheelchair-accessible'
 export type IndoorMovementType = 'walk' | 'stairs' | 'moving-walkway' | 'escalator' | 'elevator' | 'fare-gate' | 'exit-gate' | 'slope' | 'rail-crossing' | 'unknown'
 export type VerticalDirection = 'up' | 'down' | 'unknown'
 type VerticalDirectionEvidence = 'complete' | 'incomplete' | 'neutral-connector'
@@ -172,6 +172,13 @@ export function buildIndoorGraph(raw: RawGtfsPathwaysStationData): IndoorGraph {
 
 function cost(edge: IndoorEdge, preference: RoutePreference) {
   if (preference === 'avoid-stairs' && edge.movementType === 'stairs') return Number.POSITIVE_INFINITY
+  if (preference === 'minimize-stairs' && edge.movementType === 'stairs') return edge.lengthMeters + 500
+  if (preference === 'elevator-only' && (edge.movementType === 'stairs' || edge.movementType === 'escalator')) return Number.POSITIVE_INFINITY
+  if (preference === 'elevator-first') {
+    if (edge.movementType === 'stairs') return edge.lengthMeters + 1000
+    if (edge.movementType === 'escalator') return edge.lengthMeters + 200
+    if (edge.movementType === 'elevator') return edge.lengthMeters * 0.1
+  }
   if (preference === 'elevator-priority' && edge.movementType === 'elevator') return edge.lengthMeters * 0.1
   if (preference === 'escalator-priority' && edge.movementType === 'escalator') return edge.lengthMeters * 0.1
   return edge.lengthMeters
@@ -309,6 +316,15 @@ export function compactIndoorRouteSteps(route: IndoorRoute, context?: IndoorRout
   const hasSameMappedElevatorGroup = (left: IndoorRouteStep, right: IndoorRouteStep) => {
     const leftLocation = context?.byPathwayId[left.evidence.edgeIds[0]]
     const rightLocation = context?.byPathwayId[right.evidence.edgeIds[0]]
+    if (
+      leftLocation?.facilityId &&
+      rightLocation?.facilityId &&
+      leftLocation.facilityId !== rightLocation.facilityId &&
+      !leftLocation.facilityMapping &&
+      !rightLocation.facilityMapping
+    ) {
+      return false
+    }
     return Boolean(
       (leftLocation?.facilityGroupId && leftLocation.facilityGroupId === rightLocation?.facilityGroupId)
       || (leftLocation?.facilityId && leftLocation.facilityId === rightLocation?.facilityId),
@@ -342,11 +358,10 @@ export function compactIndoorRouteSteps(route: IndoorRoute, context?: IndoorRout
     )
     if (!possibleVerticalNeighbors.length) return false
 
-    const connectorFacilityId = context?.byPathwayId[connector.evidence.edgeIds[0]]?.facilityId
-    if (!connectorFacilityId) return false
+    const connectorLocation = context?.byPathwayId[connector.evidence.edgeIds[0]]
+    if (!connectorLocation?.facilityId && !connectorLocation?.facilityGroupId) return false
     for (const { step } of elevatorNeighbors) {
-      const movementLocation = context?.byPathwayId[step.evidence.edgeIds[0]]
-      if (!step.evidence.mapLocations?.length || movementLocation?.facilityId !== connectorFacilityId) return false
+      if (!step.evidence.mapLocations?.length || !hasSameMappedElevatorGroup(connector, step)) return false
     }
     const nonBranching = context?.nonBranchingNodeIds
     return Boolean(nonBranching?.has(connector.evidence.fromNodeId) && nonBranching.has(connector.evidence.toNodeId))
