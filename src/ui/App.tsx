@@ -356,7 +356,7 @@ function FrontPage({
   return (
     <article className="paper front-page">
       <header>
-        <span>えきでるガイド　表</span>
+        <span>おでかけ紙　表</span>
         <span>{guide.trip.serviceDate}</span>
       </header>
       <DataStatusWarning guide={guide} />
@@ -1337,7 +1337,7 @@ function UnavailableCoursePaper({
       className={`paper ${back ? 'back-page' : 'front-page'} unavailable-course-paper`}
     >
       <header>
-        <span>えきでるガイド　{back ? '裏' : '表'}</span>
+        <span>迷わないおでかけ紙　{back ? '裏' : '表'}</span>
         <span>{course.label}</span>
       </header>
       <h1>
@@ -1399,6 +1399,26 @@ export default function App() {
   const [routeProfileId, setRouteProfileId] = useState<MobilityProfileId>('balanced');
   const [isModeHelpOpen, setIsModeHelpOpen] = useState(false);
   const modeHelpRef = useRef<HTMLDivElement>(null);
+  const [isCourseMenuOpen, setIsCourseMenuOpen] = useState(false);
+  const courseMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isCourseMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (courseMenuRef.current && !courseMenuRef.current.contains(e.target as Node)) {
+        setIsCourseMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsCourseMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isCourseMenuOpen]);
 
   useEffect(() => {
     if (!isModeHelpOpen) return;
@@ -1770,7 +1790,7 @@ export default function App() {
         ctx.drawImage(backImg, frontImg.width + gap, 0);
 
         const dataUrl = canvas.toDataURL('image/png');
-        const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}_見開き.png`;
+        const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}_見開き.png`;
         const a = document.createElement('a');
         a.href = dataUrl;
         a.download = filename;
@@ -1796,7 +1816,7 @@ export default function App() {
 
       if (!targetElement) return;
 
-      const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}_${suffix}.png`;
+      const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}_${suffix}.png`;
 
       const dataUrl = await toPng(targetElement, {
         pixelRatio: 2,
@@ -1846,7 +1866,7 @@ export default function App() {
       const exitLabel = itineraryGuide.ok
         ? itineraryGuide.activeExitLabel
         : '案内';
-      const filename = `えきでるガイド_${course.arrivalStationName}駅_${exitLabel}.png`;
+      const filename = `迷わないおでかけ紙_${course.arrivalStationName}駅_${exitLabel}.png`;
 
       let blob: Blob | null = null;
       if (frontPaper && backPaper) {
@@ -1905,7 +1925,7 @@ export default function App() {
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `えきでるガイド（${course.label}）`,
+          title: `迷わないおでかけ紙（${course.label}）`,
           text: `${course.arrivalStationName}駅 ${exitLabel}へのご案内です。`,
         });
       }
@@ -1959,31 +1979,107 @@ export default function App() {
       <section className="editor no-print course-picker">
         <div className="toolbar-primary">
           <div className="toolbar-destination">
-            <label htmlFor="course-select" className="toolbar-label">
+            <span id="course-select-label" className="toolbar-label">
               行き先
-            </label>
-            <select
-              id="course-select"
-              name="course"
-              className="course-select"
-              value={course.id}
-              onChange={(event) => selectCourse(event.target.value)}
-            >
-              <optgroup label={`都営地下鉄 大江戸線（${oedoCoursePresets.length}駅）`}>
-                {oedoCoursePresets.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}（{item.arrivalStationName}駅）
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label={`JR東日本 山手線主要駅（${jrEastCoursePresets.length}駅）`}>
-                {jrEastCoursePresets.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}（{item.arrivalStationId === '4208' ? 'JR新宿' : item.arrivalStationName}駅）
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+            </span>
+            <div className="course-dropdown-wrap" ref={courseMenuRef}>
+              <button
+                type="button"
+                className="course-dropdown-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={isCourseMenuOpen}
+                aria-labelledby="course-select-label course-dropdown-current"
+                onClick={() => setIsCourseMenuOpen((prev) => !prev)}
+              >
+                <span
+                  className={
+                    jrEastCoursePresets.some((item) => item.id === course.id)
+                      ? 'course-op-pill is-jr'
+                      : 'course-op-pill is-oedo'
+                  }
+                >
+                  {jrEastCoursePresets.some((item) => item.id === course.id) ? 'JR' : '都営'}
+                </span>
+                <span id="course-dropdown-current" className="course-dropdown-current">
+                  {course.label}（{course.arrivalStationId === '4208' ? 'JR新宿' : course.arrivalStationName}駅）
+                </span>
+                <span className="course-dropdown-caret" aria-hidden="true">
+                  {isCourseMenuOpen ? '▴' : '▾'}
+                </span>
+              </button>
+              {isCourseMenuOpen && (
+                <div
+                  className="course-dropdown-menu"
+                  role="listbox"
+                  aria-labelledby="course-select-label"
+                >
+                  <div className="course-dropdown-group-label is-oedo">
+                    <span className="course-op-pill is-oedo">都営</span>
+                    都営地下鉄 大江戸線（{oedoCoursePresets.length}駅）
+                  </div>
+                  {oedoCoursePresets.map((item) => {
+                    const selected = item.id === course.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={
+                          selected
+                            ? 'course-dropdown-item is-selected'
+                            : 'course-dropdown-item'
+                        }
+                        onClick={() => {
+                          selectCourse(item.id);
+                          setIsCourseMenuOpen(false);
+                        }}
+                      >
+                        <span className="course-dropdown-check" aria-hidden="true">
+                          {selected ? '✓' : ''}
+                        </span>
+                        <span className="course-dropdown-item-label">{item.label}</span>
+                        <span className="course-dropdown-item-station">
+                          （{item.arrivalStationName}駅）
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <div className="course-dropdown-group-label is-jr">
+                    <span className="course-op-pill is-jr">JR</span>
+                    JR東日本 山手線主要駅（{jrEastCoursePresets.length}駅）
+                  </div>
+                  {jrEastCoursePresets.map((item) => {
+                    const selected = item.id === course.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={
+                          selected
+                            ? 'course-dropdown-item is-selected'
+                            : 'course-dropdown-item'
+                        }
+                        onClick={() => {
+                          selectCourse(item.id);
+                          setIsCourseMenuOpen(false);
+                        }}
+                      >
+                        <span className="course-dropdown-check" aria-hidden="true">
+                          {selected ? '✓' : ''}
+                        </span>
+                        <span className="course-dropdown-item-label">{item.label}</span>
+                        <span className="course-dropdown-item-station">
+                          （{item.arrivalStationId === '4208' ? 'JR新宿' : item.arrivalStationName}駅）
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="toolbar-route-mode" role="group" aria-label="構内ルートの選び方">
@@ -1992,10 +2088,7 @@ export default function App() {
                 type="button"
                 className="route-mode-btn"
                 aria-pressed={routeProfileId === 'balanced'}
-                onClick={() => {
-                  setRouteProfileId('balanced');
-                  setManualExitSelection(null);
-                }}
+                onClick={() => setRouteProfileId('balanced')}
               >
                 標準
               </button>
@@ -2003,10 +2096,7 @@ export default function App() {
                 type="button"
                 className="route-mode-btn"
                 aria-pressed={routeProfileId === 'elevator-preferred'}
-                onClick={() => {
-                  setRouteProfileId('elevator-preferred');
-                  setManualExitSelection(null);
-                }}
+                onClick={() => setRouteProfileId('elevator-preferred')}
               >
                 🛗 EV優先
               </button>
